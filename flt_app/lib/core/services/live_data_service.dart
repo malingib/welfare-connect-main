@@ -1674,18 +1674,30 @@ class LiveDataService {
         // Dependant details are optional; the member profile remains available.
       }
     }
-    final txRows = await _client
-        .from('transactions')
-        .select('id, member_id, amount, transaction_type, status, created_at')
-        .eq('case_id', (caseMap['id'] ?? '').toString())
-        .inFilter('transaction_type', [
-      'contribution',
-      'contribution_refund',
-      'case_wallet_deduction',
-      'case_wallet_refund',
-      'arrears',
-    ]).order('created_at', ascending: false);
-    final txList = (txRows as List)
+    const pageSize = 1000;
+    final txRows = <Map>[];
+    var txFrom = 0;
+    while (true) {
+      final page = await _client
+          .from('transactions')
+          .select('id, member_id, amount, transaction_type, status, created_at')
+          .eq('case_id', (caseMap['id'] ?? '').toString())
+          .inFilter('transaction_type', [
+        'contribution',
+        'contribution_refund',
+        'case_wallet_deduction',
+        'case_wallet_refund',
+        'arrears',
+      ])
+          .order('created_at', ascending: false)
+          .order('id', ascending: true)
+          .range(txFrom, txFrom + pageSize - 1);
+      final batch = (page as List).whereType<Map>().toList();
+      txRows.addAll(batch);
+      if (batch.length < pageSize) break;
+      txFrom += pageSize;
+    }
+    final txList = txRows
         .whereType<Map>()
         .map((e) => e.cast<String, dynamic>())
         .where((t) {
@@ -1704,14 +1716,21 @@ class LiveDataService {
             (sum, t) => sum + _toDouble(t['amount']).clamp(0, double.infinity));
     final actualAmount =
         (contributions - refunds).clamp(0, double.infinity).toDouble();
-    final paymentStatusRows = await _client.rpc(
-      'get_case_payment_compliance_rows_for_case',
-      params: {'p_case_id': caseMap['id']},
-    );
-    final complianceRows = (paymentStatusRows as List)
-        .whereType<Map>()
-        .map((row) => row.cast<String, dynamic>())
-        .toList();
+    final complianceRows = <Map<String, dynamic>>[];
+    var from = 0;
+    while (true) {
+      final page = await _client.rpc(
+        'get_case_payment_compliance_rows_for_case',
+        params: {'p_case_id': caseMap['id']},
+      ).range(from, from + pageSize - 1);
+      final batch = (page as List)
+          .whereType<Map>()
+          .map((row) => row.cast<String, dynamic>())
+          .toList();
+      complianceRows.addAll(batch);
+      if (batch.length < pageSize) break;
+      from += pageSize;
+    }
     final memberIds = complianceRows
         .map((row) => row['member_id']?.toString() ?? '')
         .where((id) => id.isNotEmpty)
