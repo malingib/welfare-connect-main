@@ -422,9 +422,20 @@ function ContributionsTab({ caseId, caseNumber, contributionPerMember, refreshKe
     const loadContributions = async () => {
       try {
         setLoading(true);
-        const { data, error } = await (supabase as any).rpc('get_case_payment_compliance_rows_for_case', { p_case_id: caseId });
-        if (error) throw error;
-        let rows = (data || []) as CasePaymentComplianceRow[];
+        // PostgREST applies the project's max_rows limit to RPC results too.
+        // Fetch every page so large cases do not silently lose members after row 1000.
+        let rows: CasePaymentComplianceRow[] = [];
+        let from = 0;
+        while (true) {
+          const { data, error } = await (supabase as any)
+            .rpc('get_case_payment_compliance_rows_for_case', { p_case_id: caseId })
+            .range(from, from + PAGE_SIZE - 1);
+          if (error) throw error;
+          const batch = (data || []) as CasePaymentComplianceRow[];
+          rows.push(...batch);
+          if (batch.length < PAGE_SIZE) break;
+          from += PAGE_SIZE;
+        }
         // Fallback: if RPC hasn't been migrated yet and phone_number is missing, fetch it via members table
         const needsPhone = rows.length > 0 && rows.every((r) => r.phone_number === undefined);
         if (needsPhone) {
